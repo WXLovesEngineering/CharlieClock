@@ -1,0 +1,137 @@
+// PROJECT   :CharlieClock
+// PURPOSE   :To use the technique of Charlieplexing to create a functional clock that controls 132 LEDs with only 12 pins
+// COURSE    :ICS4U-E
+// AUTHOR    :William Xie
+// DATE      :2025 10 04
+// MCU       :328P
+// STATUS    :Working
+// REFERENCE :http://darcy.rsgc.on.ca/ACES/TEI4M/Tasks.html#CharlieClock
+
+// Pins for charlieplexing
+#define P1 15
+#define P2 14
+#define P3 13
+#define P4 12
+#define P5 11
+#define P6 10
+#define P7 9
+#define P8 8
+#define P9 7
+#define P10 6
+#define P11 5
+#define P12 4
+
+// Button pins
+#define SET A2
+#define HOUR A3
+#define MIN A4
+
+// RSGC ACES CharlieClock V2 Data Model
+struct LED {
+  uint8_t anode;
+  uint8_t cathode;  
+};
+LED Hours[] = {  // 12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+  { P9, P1 },  { P10, P1 },  { P11, P1 },  { P12, P1 },  { P12, P11 },  { P5, P1 },
+  { P4, P1 },  { P3, P1 },  { P2, P1 },  { P6, P1 },  { P7, P1 },  { P8, P1 }
+};
+LED Minutes[] = {
+  { P8, P2 }, { P9, P2 }, { P10, P2 }, { P11, P2 }, { P12, P2 }, { P1, P12 }, { P2, P12 },
+  { P3, P12 },{ P4, P12 }, { P5, P12 }, { P6, P12 }, { P7, P12 }, { P8, P12 }, { P9, P12 },
+  { P10, P12 }, { P11, P12 }, { P10, P11 }, { P9, P11 }, { P8, P11 }, { P7, P11 }, { P6, P11 },
+  { P5, P11 },  { P4, P11 }, { P3, P11 }, { P2, P11 }, { P1, P11 }, { P12, P10 }, { P11, P10 },
+  { P9, P10 },  { P8, P10 }, { P7, P10 }, { P6, P10 }, { P5, P10 }, { P4, P10 }, { P3, P10 },
+  { P2, P10 }, { P1, P10 }, { P7, P4 }, { P6, P4 }, { P5, P4 }, { P3, P4 }, { P2, P4 }, { P1, P4 },
+  { P1, P3 }, { P2, P3 }, { P4, P3 }, { P5, P3 }, { P6, P3 }, { P7, P3 }, { P8, P3 }, { P9, P3 },
+  { P10, P3 }, { P11, P3 }, { P12, P3 }, { P1, P2 }, { P3, P2 }, { P4, P2 }, { P5, P2 }, { P6, P2 },
+  { P7, P2 }};
+LED Seconds[] = {
+  { P1, P5 }, { P2, P5 }, { P3, P5 }, { P4, P5 }, { P6, P5 }, { P7, P5 }, { P8, P5 }, { P9, P5 },
+  { P10, P5 }, { P11, P5 }, { P12, P5 }, { P8, P4 }, { P9, P4 }, { P10, P4 }, { P11, P4 }, { P12, P4 },
+  { P12, P9 }, { P11, P9 }, { P10, P9 }, { P8, P9 }, { P7, P9 }, { P6, P9 }, { P5, P9 }, { P4, P9 },
+  { P3, P9 }, { P2, P9 }, { P1, P9 }, { P12, P8 }, { P11, P8 }, { P10, P8 }, { P9, P8 }, { P7, P8 },
+  { P6, P8 }, { P5, P8 }, { P4, P8 }, { P3, P8 }, { P2, P8 }, { P1, P8 }, { P12, P7 }, { P11, P7 },
+  { P10, P7 }, { P9, P7 }, { P8, P7 }, { P6, P7 }, { P5, P7 }, { P4, P7 }, { P3, P7 }, { P2, P7 },
+  { P1, P7 }, { P1, P6 }, { P2, P6 }, { P3, P6 }, { P4, P6 }, { P5, P6 }, { P7, P6 }, { P8, P6 },
+  { P9, P6 }, { P10, P6 }, { P11, P6 }, { P12, P6 }
+};
+
+volatile uint32_t tickCount = 0;  // Counter incremented by the ISR
+uint8_t currentSecond = 0;        // Current second
+uint8_t currentMinute = 0;        // Current minute
+uint8_t currentHour = 0;          // Current hour
+boolean setMode = false;          // false = normal operation, true = set time
+boolean lastSetState = HIGH;      // Track previous state of SET button
+uint32_t lastAdjustMillis = 0;    // Debounce timer for hour and minute buttons
+
+void tickISR() {  // ISR for the external oscillator
+  tickCount++;    // Increment tick count each rising edge
+}
+
+void lightLED(LED led) {                                // Light a single LED
+  for (uint8_t i = 4; i <= 15; i++) {
+    pinMode(i, INPUT);                                  // Reset all pins for charlieplexing
+  }
+  pinMode(led.anode, OUTPUT);                           // Set anode pin as output
+  pinMode(led.cathode, OUTPUT);                         // Set cathode pin as output
+  digitalWrite(led.anode, HIGH);                        // Drive anode HIGH
+  digitalWrite(led.cathode, LOW);                       // Drive cathode LOW
+}
+
+void handleButtons() {                             // Handle button presses and auto-repeat feature
+  boolean setPressed = (digitalRead(SET) == LOW);  // Check if SET button is pressed
+  if (setPressed && lastSetState == HIGH) {        // Toggle set mode on button press
+    setMode = !setMode;
+    lastSetState = setPressed;
+  }
+  if (setMode) {                                                     // Only adjust time in set mode
+    uint32_t now = millis();                                         // Current time in ms
+    if (digitalRead(HOUR) == LOW && now - lastAdjustMillis > 200) {  // Hour button auto-repeat
+      currentHour = (currentHour + 1) % 12;                          // Increment hour modulo 12
+      lastAdjustMillis = now;                                        // Reset debounce timer
+    }
+    if (digitalRead(MIN) == LOW && now - lastAdjustMillis > 200) {  // Minute button auto-repeat
+      currentMinute = (currentMinute + 1) % 60;                     // Increment minute modulo 60
+      lastAdjustMillis = now;                                       // Reset debounce timer
+    }
+  }
+}
+
+void updateTime() {             // Update the time based on tickCount
+  if (tickCount >= 32768) {     // 32768 ticks ≈ 1 second
+    tickCount = 0;              // Reset tick counter
+    currentSecond++;            // Increment seconds
+    if (currentSecond >= 60) {  // Check for minute rollover
+      currentSecond = 0;
+      currentMinute++;            // Increment minutes
+      if (currentMinute >= 60) {  // Check for hour rollover
+        currentMinute = 0;
+        currentHour++;            // Increment hours
+        if (currentHour >= 12) {
+          currentHour = 0;        // Reset hours after 12
+        }
+      }
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  for (uint8_t i = 4; i <= 15; i++) {
+    pinMode(i, INPUT);  // Initialize all pins for charlieplexing as inputs
+  }
+  pinMode(SET, INPUT);  // Set buttons as inputs
+  pinMode(HOUR, INPUT);
+  pinMode(MIN, INPUT);
+  attachInterrupt(digitalPinToInterrupt(2), tickISR, RISING);  // Attach external oscillator interrupt
+}
+
+void loop() {
+  handleButtons();  // Check for button presses
+  if (!setMode) {
+    updateTime();   // Update time only in normal operation mode
+  }
+  lightLED(Seconds[currentSecond]);  // Light current second LED
+  lightLED(Minutes[currentMinute]);  // Light current minute LED
+  lightLED(Hours[currentHour]);      // Light current hour LED
+}
